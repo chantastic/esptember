@@ -15,7 +15,13 @@ days/day-35-agent-dial/tests/run.sh
    - a question row exists exactly while its session is asking;
    - the badge counts the rows.
 3. **Frame vectors.** `tests/gen_frame_vectors.py` writes `tests/vectors/dial_frame.txt` from the format description. `tests/check_frames.py` replays it through a second, streaming decoder fed in random-sized pieces. Upstream's `A5 48` frames must be ignored.
-4. **Host bridge.** `tests/check_host.mjs` runs when `.build/host-candidate/agent-dial/hub.mjs` exists. It checks the hub's codec against the vectors, `redact()` against `tests/redaction_cases.json`, and a hub on a temporary socket with `AGENT_DIAL_PORT=none`:
+4. **Grok Bot adapter.** `tests/check_grok_bot.mjs` exercises the committed adapter (`adapters/grok-bot/`) against a mock Day 35 hub socket, a direct Wi-Fi `/v1/exchange` stub, a local stub webhook server, and `tests/redaction_cases.json`:
+   - redaction and `AGENT_DIAL_DETAIL=0`;
+   - dormant vs. webhook-configured capability gating (`["answer"]` vs. `["answer", "prompt", "stop"]`) and live reload via `set-webhook.sh`;
+   - `ford status|say|ask|unsay|clear|inbox|info|transcribe|start|stop` and offline `queue.jsonl` draining;
+   - webhook headers (`Authorization: Bearer` + `X-Automation-Key`), hourly wake cap, failure handling, and immediate `turn.started`/`turn.error` resolution on `turn.send`;
+   - hub reconnect resync and local `bin/agent-dial-stt` transcription via the `command` engine.
+5. **Host bridge.** `tests/check_host.mjs` runs when `.build/host-candidate/agent-dial/hub.mjs` exists. It checks the hub's codec against the vectors, `redact()` against `tests/redaction_cases.json`, and a hub on a temporary socket with `AGENT_DIAL_PORT=none`:
    - merge and harness-prefixed ids;
    - field caps;
    - ttl expiry;
@@ -24,7 +30,7 @@ days/day-35-agent-dial/tests/run.sh
    - the Claude Code hook's `PermissionRequest` output.
 
 This suite needs neither the board nor a harness.
-It does not prove rendering, touch alignment, the pushers, audio, Wi-Fi, or any harness's event timing.
+It does not prove rendering, touch alignment, the pushers, audio, real `whisper-cli` transcription, live Grok Bot webhook delivery, Wi-Fi on hardware, or any harness's event timing.
 
 ## Device layers
 

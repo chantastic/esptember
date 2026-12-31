@@ -52,6 +52,17 @@ Left alone, the same arithmetic would have declared a live hub silent.
 
 Every stamped timer now measures a signed difference against `millis()`.
 
+## Folding in `bot-device`
+
+Before Agent Dial existed, a standalone repo called `bot-device` put Ford (a Grok Bot agent) on the same Stopwatch.
+It carried its own M5Canvas sketch, a plain-text USB serial bridge, an undeployed Cloudflare relay, a one-line `ford` CLI, a webhook poster, and a local `whisper.cpp` voice pipeline.
+
+Once Agent Dial had LVGL screens, CRC-framed USB, direct Wi-Fi, and a multi-session hub, keeping a second sketch and a second serial bridge meant two tools fighting over the same USB port.
+So the firmware, serial bridge, and undeployed relay stayed behind, and only what belonged to Grok Bot moved into `adapters/grok-bot/`: the `ford` CLI semantics, the rate-limited webhook wake and append-only `inbox.jsonl`, and the local `whisper.cpp` script plugged into `AGENT_DIAL_STT`.
+
+Because the old Grok Bot webhook routine was already deleted, the adapter starts dormant.
+It advertises only `answer` until `set-webhook.sh` points it at a new routine, so the dial hides Voice and refuses Stop instead of pretending a deleted webhook answered.
+
 ## What we learned
 
 A fork is honest when it follows the code, credits it, and lists every place it leaves.

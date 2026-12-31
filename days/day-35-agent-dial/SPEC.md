@@ -26,7 +26,7 @@ This fork follows the firmware, not those documents.
 | Custom ESP32-S3 board, CO5300 AMOLED, CST9217/CST816S touch, ES7210 mic, LVGL v9, ESP-IDF | Stopwatch: corrected 468 × 466 panel, M5Unified touch through the shared ESPtember touch map, ES8311 codec, Arduino ESP32 | Hardware |
 | One BOOT key: press dismisses a question or asks "Cancel task?"; an 800 ms hold toggles the screen | Two pushers with the default ESPtember grammar (see *Controls*) | Hardware; the repository-wide control grammar |
 | Frame magic `A5 48` ('H'), `hello.product = "harness"` | Magic `A5 45` ('E'), `hello.product = "agent-dial"` | Upstream's host flashes firmware onto any device that greets as `harness`. Both boards enumerate as Espressif USB devices, so the fork must be unintelligible to that host. Upstream's own comments give this reason for its magic byte. |
-| Daemon tied to the OpenHarness app, account, and backend | A local hub with harness adapters (pi, Claude Code, and a generic CLI) | Harness-neutral |
+| Daemon tied to the OpenHarness app, account, and backend | A local hub with harness adapters (pi, Claude Code, Grok Bot, and a generic CLI) | Harness-neutral |
 | Speech-to-text through OpenHarness's backend with a sign-in token | Speech-to-text through a command you configure on your computer | No account |
 | USB only | USB through the hub, plus direct Wi-Fi from adapters | A user decision for this lesson |
 | Machines, swarms/tabs, engine logos, model and effort chips, touchpad scroll, Goal/Loop voice modifiers, passcode lock, firmware update over the cable | Not ported | Product-specific, except the passcode lock (see *Roadmap*) |
@@ -49,10 +49,11 @@ A merged image written at `0x0` is a fresh install that can erase calibration, W
 ## System
 
 ```text
-pi session ──── extension ─┐
-Claude Code ─── hooks ─────┼─► hub (~/.agent-dial/hub.sock) ─── USB frames ───► Stopwatch
-any script ──── agent-dial ┘                                                       ▲
-                     └──────────── direct Wi-Fi (HTTP + bearer token) ─────────────┘
+pi session ─────── extension ──┐
+Claude Code ────── hooks ──────┼─► hub (~/.agent-dial/hub.sock) ─── USB frames ───► Stopwatch
+Grok Bot (Ford) ── adapter ────┤         ▲                                              ▲
+any script ─────── agent-dial ─┘         │                                              │
+                     └───────────────────┴── direct Wi-Fi (HTTP + bearer token) ────────┘
 ```
 
 - **Adapter:** reports one harness's sessions and carries answers and commands back. It must never throw into the harness, block a turn it wasn't asked to block, or delay a harness by more than 250 ms when the dial is absent.
@@ -67,7 +68,7 @@ any script ──── agent-dial ┘                                          
 
 A session is one agent conversation in one harness.
 Every message about a session carries its `id`: printable ASCII, 1–47 characters.
-Adapters prefix their ids with the harness name (`pi:`, `claude:`, `cli:`) so two harnesses cannot collide, keeping the tail of an id that would overflow. Direct Wi-Fi has no hub to do it for them.
+Adapters prefix their ids with the harness name (`pi:`, `claude:`, `grok-bot:`, `cli:`) so two harnesses cannot collide, keeping the tail of an id that would overflow. Direct Wi-Fi has no hub to do it for them.
 
 Each session declares its **capabilities** in `hello`:
 
@@ -87,9 +88,25 @@ An approval is a question with one key, `decision`, and the options `Allow` and 
 | pi | extension in `~/.pi/agent/extensions/agent-dial/` | `stop`, `prompt`, and `approve` when `AGENT_DIAL_APPROVE=1` | `ctx.abort()`, `pi.sendUserMessage()`, and a blocking `tool_call` handler. pi has no built-in question tool, so it declares no `answer`. |
 | Claude Code | command hooks running `agent-dial claude <event>` | `approve` | The `PermissionRequest` hook returns `hookSpecificOutput.decision.behavior` = `allow` or `deny`. Claude Code documents no way for a hook to answer `AskUserQuestion`, interrupt a turn, or inject a prompt, so the adapter declares none of those. |
 | Any program | `agent-dial` CLI | whatever the caller passes | `agent-dial ask` blocks and prints the chosen option |
+| Grok Bot | daemon (`adapters/grok-bot/adapter.mjs`) + `bin/ford` CLI | `answer` while dormant; `answer`, `prompt`, `stop` when a webhook routine is configured (or `inbox_only: true` for offline testing) | One-shot `ford status\|say\|ask\|unsay\|clear` commands update the dial through the hub (or direct Wi-Fi `/v1/exchange`); replies, voice notes (`turn.send`), and stop commands (`turn.stop`) append to `~/.agent-dial/grok-bot/inbox.jsonl` and POST to the Grok Bot webhook routine with `Authorization: Bearer <key>` (and optional `X-Automation-Key`), rate-limited per hour. |
 
 An adapter may only declare a capability after the mechanism has been exercised against that harness's installed version.
 The capabilities in this table are a ceiling, not a promise.
+
+### Grok Bot adapter (`adapters/grok-bot/`)
+
+The Grok Bot adapter folds in the standalone `bot-device` companion for Ford without duplicating Day 35's firmware or serial hub:
+
+- **Command mapping (`bin/ford`):**
+  - `status working|thinking [detail]` → `turn.started` (redacted, ≤ 60 chars);
+  - `status done|waiting [detail]` → `summary` when `detail` is present, otherwise `turn.done`;
+  - `status idle` → `turn.done`; `status blocked [detail]` → `turn.error`; `status offline` → `bye`;
+  - `say <text> [--urgent] [--quiet]` → `summary`;
+  - `ask <question> --choices a,b,c [--id ID] [--multi] [--wait [sec]]` → `question` (`key: "choice"`, 1–6 options);
+  - `unsay <id>` / `clear` → `question.close`;
+  - state-changing commands queue to `~/.agent-dial/grok-bot/queue.jsonl` when the adapter daemon is stopped and drain on start.
+- **Dormant default & webhook activation:** the webhook routine that previously received `bot-device` events has been deleted, so the adapter starts dormant (`webhook.url` and `webhook.key` empty in `~/.agent-dial/grok-bot/config.json`, mode `0600`). While dormant, it declares only `answer` so `ford ask` → `ford inbox` works locally (`delivered: "no_webhook"`) while Voice is hidden and Stop refuses on the dial. Running `adapters/grok-bot/scripts/set-webhook.sh` stores the new routine's URL and sender key (hidden input) and reloads capabilities live without a restart. See [adapters/grok-bot/routine.md](adapters/grok-bot/routine.md).
+- **Voice notes & local STT:** the hub transcribes dial audio through `AGENT_DIAL_STT` and sends `turn.send` to the adapter. `adapters/grok-bot/bin/agent-dial-stt` wraps `bot-device`'s local `whisper.cpp` runner (`whisper-cli`, Metal, `large-v3-turbo-q5_0` by default) so any harness on Agent Dial can transcribe locally. On `turn.send`, the adapter logs the transcript, POSTs `kind: "voice"` to the webhook, and replies immediately with `turn.started` (on 2xx) or `turn.error` (on failure/rate-limit) so the dial's voice routing sparkles clear without waiting 60 s.
 
 ## Transports
 
@@ -431,6 +448,7 @@ The layout is upstream's, shifted right by 1 px to center on x = 234 of the 468-
    - `tests/reference_model.py` audits every scenario against these rules and fuzzes invariants.
    - `tests/author_contract.py` generates `contract.json`; edit scenarios there.
    - `tests/check_frames.py` checks `tests/vectors/dial_frame.txt` with an independent decoder.
+   - `tests/check_grok_bot.mjs` checks the committed Grok Bot adapter (`adapters/grok-bot/`): redaction against `tests/redaction_cases.json`, dormant vs. webhook capability gating, `ford` CLI commands and offline queuing, mock hub and direct Wi-Fi `/v1/exchange` transports, webhook headers/rate-limiting/failure reporting, reconnect resync, `set-webhook.sh`, and `bin/agent-dial-stt`.
    - `tests/check_host.mjs` runs when a host candidate exists. It covers the hub's frame codec against the vectors, redaction, session merging, ttl expiry, question relay and close-on-exit, capability-gated commands, field caps, and the Claude Code hook's decision output.
 2. **Compile evidence:** Arduino ESP32 3.3.10, M5Unified 0.2.19, M5GFX 0.2.26, LVGL 9.5.0, and ArduinoJson 7.4.2 compile the candidate for ESP32-S3 with OPI PSRAM and 16 MB flash.
 3. **Injected-device evidence:**

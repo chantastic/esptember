@@ -2,9 +2,9 @@
 board: m5stack-stopwatch
 day: 35
 title: Agent Dial
-toolchain: Arduino ESP32 3.3.10 + M5Unified 0.2.19 + M5GFX 0.2.26 + LVGL 9.5.0 + ArduinoJson 7.4.2 + Node hub (USB serial) + harness adapters (pi, Claude Code, CLI)
+toolchain: Arduino ESP32 3.3.10 + M5Unified 0.2.19 + M5GFX 0.2.26 + LVGL 9.5.0 + ArduinoJson 7.4.2 + Node hub (USB serial) + harness adapters (pi, Claude Code, CLI, Grok Bot)
 summary: "An honest fork of the OpenHarness dial for the Stopwatch: see every agent session, answer, approve, stop, and speak tasks, whatever harness runs them."
-verification: "Contract, host bridge, and 31-scenario device replay verified; live pi and Claude Code approval driven on the attached board; physical hand review pending"
+verification: "Contract, host bridge, Grok Bot adapter host suite, and 31-scenario device replay verified; live pi and Claude Code approval driven on the attached board; live Grok Bot webhook and physical hand review pending"
 ---
 
 ## The assignment
@@ -27,7 +27,7 @@ This fork keeps what upstream's firmware actually ships:
 
 It changes only what the hardware or harness neutrality forces, and [SPEC.md's provenance table](SPEC.md#provenance) lists each change with its reason.
 A small local hub replaces the daemon.
-Adapters connect pi, Claude Code, and any script, and each one declares what its harness actually lets it do.
+Adapters connect pi, Claude Code, Grok Bot, and any script, and each one declares what its harness actually lets it do.
 
 Upstream is MIT-licensed, © 2026 Autonomous, Inc.
 Its notice ships in [LICENSE-OPENHARNESS](LICENSE-OPENHARNESS).
@@ -58,9 +58,13 @@ So the dial only offers what that extension point allows.
 | pi | yes | opt-in (`AGENT_DIAL_APPROVE=1`) | no built-in question tool | yes | yes |
 | Claude Code | yes | yes (`PermissionRequest` hook) | no documented hook | no documented hook | no documented hook |
 | `agent-dial` CLI | yes | yes | yes (`agent-dial ask`) | caller's choice | caller's choice |
+| Grok Bot (`adapters/grok-bot`) | yes (`ford status` / `ford say`) | via `ford ask` | yes (`ford ask` → webhook + `inbox.jsonl`) | when webhook configured | when webhook configured |
 
 A tile hides Voice when its session can't take a prompt.
 Back on a working tile that can't be stopped says so instead of pretending.
+
+The Grok Bot adapter folds in the standalone `bot-device` companion for Ford without keeping a second sketch or serial bridge.
+The webhook routine that used to receive `bot-device` events has been deleted, so the adapter starts dormant: `ford status`, `ford say`, and `ford ask` still work and log replies to `inbox.jsonl`, while Voice and Stop stay hidden on the dial until a new routine is wired with `adapters/grok-bot/scripts/set-webhook.sh` (see [adapters/grok-bot/routine.md](adapters/grok-bot/routine.md)).
 
 ## Controls
 
@@ -140,9 +144,14 @@ Host (.build/host-candidate/agent-dial/):
 - agent-dial CLI (bin/agent-dial.mjs): `claude <event>` for Claude Code command hooks (SessionStart,
   UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Stop, SessionEnd), `ask`, `event`,
   `status`, `pair`, `wifi`, `release`, and `install-claude` which prints the hooks JSON.
+- Grok Bot adapter (committed in adapters/grok-bot/): zero-dependency daemon (`adapter.mjs`),
+  one-line CLI (`bin/ford`: status|say|ask|unsay|clear|inbox|info|transcribe|start|stop|reload) with
+  offline queuing (`queue.jsonl`), rate-limited webhook delivery + `inbox.jsonl` logging, dormant
+  capability gating until `scripts/set-webhook.sh` configures a routine, and `bin/agent-dial-stt`
+  wrapping local `whisper.cpp` for `AGENT_DIAL_STT`.
 
 Verify in layers and record only what ran:
-- tests/run.sh (contract, mutation, reference model, frame vectors, host bridge);
+- tests/run.sh (contract, mutation, reference model, frame vectors, Grok Bot adapter, host bridge);
 - compile with the pinned toolchain;
 - flash app-only at 0x10000 when the board already carries this partition table; a board with a
   different table (a factory unit) needs a merged image at 0x0, which is a fresh install that erases
@@ -180,6 +189,7 @@ Verify in layers and record only what ran:
   - The shared runner validates three disposable reducer shapes against 183 scenario steps and 10,000 generated actions, and rejects a deliberate mutation.
   - The reference model audits every expectation and fuzzes 40,000 actions for invariants.
   - Two decoders check the frame vectors, including upstream's `A5 48` frames, which the fork ignores. So do the device's own C++ codec and the hub's codec.
+  - The Grok Bot adapter passes 71 host checks against a mock hub socket, a direct Wi-Fi `/v1/exchange` stub, a local stub webhook server, and the shared redaction cases: dormant vs. webhook capability gating, `ford` CLI commands and offline queuing, rate limiting, reconnect resync, `set-webhook.sh`, and `bin/agent-dial-stt`.
   - The host bridge passes 133 checks against a fake board: the codec, redaction, merging, caps, ttl expiry, capability gates, close-on-exit, voice routing, and the Claude Code hook's decisions.
 - **Compile evidence:** the LVGL candidate is 1,928,519 bytes (61 % of the app partition).
 - **Injected-device evidence:**
@@ -193,8 +203,9 @@ Verify in layers and record only what ran:
 
 Not yet observed:
 - physical touch and pusher review;
-- the microphone, voice through a real speech-to-text command, and the speaker's sound;
-- direct Wi-Fi;
+- the microphone, voice through a real `whisper.cpp` or `AGENT_DIAL_STT` command, and the speaker's sound;
+- the Grok Bot adapter driving a live Stopwatch or waking a live Grok Bot webhook routine (the old routine was deleted);
+- direct Wi-Fi on hardware;
 - battery life.
 
 [RESULTS.md](RESULTS.md) records each run.
