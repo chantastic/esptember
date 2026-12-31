@@ -1,5 +1,20 @@
 # Agent Dial results
 
+## Revision 3: Grok Bot adapter folded in from `bot-device`
+
+December 31, 2026 (UTC).
+
+- **Source change:** added the fourth harness adapter under `adapters/grok-bot/` (`adapter.mjs`, `bin/ford`, `bin/agent-dial-stt`, `lib/{config,redact,webhook,stt}.mjs`, `scripts/set-webhook.sh`, `routine.md`), reusing Day 35's firmware, hub protocol, and direct Wi-Fi `/v1/exchange` endpoint instead of carrying `bot-device`'s standalone sketch, `serialport` bridge, or undeployed Cloudflare relay.
+- **Dormant default:** because the original Grok Bot webhook routine was deleted, the adapter starts dormant (`caps: ["answer"]`, answers logged to `inbox.jsonl` with `delivered: "no_webhook"`), upgrading live to `["answer", "prompt", "stop"]` once `scripts/set-webhook.sh` configures a new routine.
+- **Tests:**
+  - `days/day-35-agent-dial/tests/run.sh`: three contract shapes at 307,479 assertions each; mutation rejected; 40,183 model checks; 190 frame vector checks; **71 Grok Bot adapter host checks** passed (mock hub, direct Wi-Fi stub, local stub webhook server, redaction cases, offline queue, reconnect resync, `set-webhook.sh`, and `bin/agent-dial-stt`). Host bridge checks skipped (no `.build/host-candidate/` present in this checkout).
+  - `pnpm build && pnpm check:site`: passed (Astro site and all guide/story pairs, frontmatter, and Markdown parity verified).
+- **Not yet observed:**
+  - Grok Bot adapter driving a live Stopwatch through the real hub or direct Wi-Fi;
+  - live Grok Bot webhook routine delivery (old routine deleted; pending new routine setup);
+  - `bin/agent-dial-stt` running real Homebrew `whisper-cli` + `ggml-large-v3-turbo-q5_0.bin` against Stopwatch mic audio;
+  - physical touch, pusher, speaker, and battery hand review.
+
 ## Revision 2: LVGL candidate on the attached board
 
 September 26, 2026 (Pacific).

@@ -32,6 +32,13 @@ Run one pi session and one Claude Code session in different directories.
 - [ ] Voice with no `AGENT_DIAL_STT` configured: the toast says so.
 - [ ] `Cancel task?` → `Yes, cancel` stops the pi turn.
 
+## With Grok Bot (`adapters/grok-bot`)
+
+Start the adapter (`adapters/grok-bot/bin/ford start`) while the hub runs.
+
+- [ ] Dormant (no webhook configured): `ford status working "checking"` and `ford ask "Ship it?" --choices Yes,No` appear on the `Ford` (`grok-bot`) tile; Voice is hidden; holding both on the working tile says `Can't stop this from here`; answering logs to `ford inbox` with `[no_webhook]`.
+- [ ] After configuring a new routine with `adapters/grok-bot/scripts/set-webhook.sh`: the tile shows Voice without restarting the adapter; answering a question, speaking a voice note (with `AGENT_DIAL_STT` set to `adapters/grok-bot/bin/agent-dial-stt {wav} {lang}`), and confirming `Cancel task?` each log `[webhook]` in `ford inbox` and wake the routine.
+
 ## Connection and power
 
 - [ ] Quit the hub: within about 15 s the dial shows `Not connected`; restarting any session reconnects it.
