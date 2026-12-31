@@ -1,2 +1,20 @@
 .build/
 __pycache__/
+*.pyc
+node_modules/
+
+# secrets and per-device / adapter runtime config
+config.json
+device.json
+.env
+.env.*
+*.secret
+ford.env
+
+# audio, models, captures, logs
+*.wav
+*.bin.part
+ggml-*.bin
+.local/
+*.log
+*.png.capture

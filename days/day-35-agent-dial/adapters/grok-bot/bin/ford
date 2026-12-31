@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+// One-line CLI for Grok Bot (Ford) on Agent Dial.
+// Zero dependencies; state-changing commands queue to queue.jsonl when the adapter is stopped.
+const USAGE = `usage: ford <command>
+  status <idle|thinking|working|waiting|blocked|done|offline> [detail]   update tile status
+  say <text> [--urgent] [--quiet]                                        send a recap message
+  ask <question> --choices a,b,c [--id ID] [--multi] [--wait [sec]]      open a question (1-6 choices)
+  unsay <id> | clear                                                     close one / all open questions
+  inbox [--last N] [--all]                                               show dial replies and voice notes
+  info                                                                   adapter, transport, webhook, pending
+  transcribe <file.wav> [--lang en]                                      test local STT on a 16 kHz mono WAV
+  start | stop | reload                                                  manage the local adapter daemon`;
+
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { resolvePaths, ensureHome, normalizeState } from "../lib/config.mjs";
+
+const HERE = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
+const ADAPTER_ENTRY = path.join(HERE, "..", "adapter.mjs");
+const paths = resolvePaths();
+
+const argv = process.argv.slice(2);
+const takeFlag = (name) => {
+  const i = argv.indexOf(name);
+  if (i < 0) return undefined;
+  const v = argv[i + 1];
+  argv.splice(i, 2);
+  return v;
+};
+const takeBool = (name) => {
+  const i = argv.indexOf(name);
+  if (i < 0) return false;
+  argv.splice(i, 1);
+  return true;
+};
+const takeOptionalNumberFlag = (name, fallback) => {
+  const i = argv.indexOf(name);
+  if (i < 0) return 0;
+  const next = argv[i + 1];
+  if (next && /^\d+$/.test(next)) {
+    argv.splice(i, 2);
+    return Number(next);
+  }
+  argv.splice(i, 1);
+  return fallback;
+};
+const die = (msg, code = 2) => { console.error(msg); process.exit(code); };
+
+function send(msg, { queueable = false, timeout = 3000 } = {}) {
+  return new Promise((resolve) => {
+    const s = net.createConnection(paths.socketPath);
+    const timer = setTimeout(() => { s.destroy(); resolve(null); }, timeout);
+    let buf = "";
+    s.on("connect", () => s.write(JSON.stringify(msg) + "\n"));
+    s.on("data", (d) => {
+      buf += d.toString("utf8");
+      const i = buf.indexOf("\n");
+      if (i >= 0) {
+        clearTimeout(timer);
+        s.end();
+        try { resolve(JSON.parse(buf.slice(0, i))); } catch { resolve({ ok: false, error: "bad adapter reply" }); }
+      }
+    });
+    s.on("error", () => {
+      clearTimeout(timer);
+      if (queueable) {
+        ensureHome(paths);
+        fs.appendFileSync(
+          paths.queuePath,
+          JSON.stringify({ ...msg, queued_at: new Date().toISOString() }) + "\n",
+          { mode: 0o600 },
+        );
+        resolve({ ok: true, queued: true });
+      } else {
+        resolve(null);
+      }
+    });
+  });
+}
+
+function report(r, what) {
+  if (!r) die("grok-bot adapter not running (start it: ford start)", 1);
+  if (r.queued) { console.log(`adapter not running; queued ${what} (applied on start)`); return; }
+  if (!r.ok) die(`error: ${r.error}`, 1);
+  if (!("delivered" in r)) { console.log(`${what}: ok`); return; }
+  const where = r.delivered
+    ? `sent via ${r.transport || "hub"}`
+    : "saved; hub/dial not connected, resynced on reconnect";
+  console.log(`${what}${r.id ? ` ${r.id}` : ""}: ${where}`);
+}
+
+const cmd = argv.shift();
+switch (cmd) {
+  case "status": {
+    const [rawState, ...rest] = argv;
+    const st = normalizeState(rawState);
+    if (!st) die(USAGE);
+    report(await send({ t: "status", state: st, detail: rest.join(" ") }, { queueable: true }), `status ${st}`);
+    break;
+  }
+
+  case "say":
+  case "urgent": {
+    const urgent = takeBool("--urgent") || cmd === "urgent";
+    const quiet = takeBool("--quiet");
+    const text = argv.join(" ").trim();
+    if (!text) die(USAGE);
+    report(await send({ t: "say", text, urgent, quiet }, { queueable: true }), "message");
+    break;
+  }
+
+  case "ask": {
+    const choices = (takeFlag("--choices") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const id = takeFlag("--id");
+    const urgent = takeBool("--urgent");
+    const multi = takeBool("--multi");
+    const waitSec = takeOptionalNumberFlag("--wait", 300);
+    const text = argv.join(" ").trim();
+    if (!text || !choices.length) die(USAGE);
+    if (choices.length > 6) die("at most 6 choices");
+    if (waitSec > 0) {
+      const r = await send(
+        { t: "ask", text, choices, id, urgent, multi, wait_ms: waitSec * 1000 },
+        { queueable: false, timeout: (waitSec + 5) * 1000 },
+      );
+      if (!r) die("grok-bot adapter not running (start it: ford start)", 1);
+      if (!r.ok) die(`error: ${r.error}`, 1);
+      console.log(r.text ?? "");
+      break;
+    }
+    report(await send({ t: "ask", text, choices, id, urgent, multi }, { queueable: true }), "question");
+    break;
+  }
+
+  case "unsay": {
+    if (!argv[0]) die(USAGE);
+    report(await send({ t: "unsay", id: argv[0] }, { queueable: true }), "withdrawn");
+    break;
+  }
+
+  case "clear": {
+    report(await send({ t: "clear" }, { queueable: true }), "cleared");
+    break;
+  }
+
+  case "inbox": {
+    const all = takeBool("--all");
+    const last = Number(takeFlag("--last") ?? 10);
+    let lines = [];
+    try { lines = fs.readFileSync(paths.inboxPath, "utf8").trim().split("\n").filter(Boolean); } catch {}
+    if (!lines.length) { console.log("inbox empty"); break; }
+    for (const line of all ? lines : lines.slice(-last)) {
+      const e = JSON.parse(line);
+      const q = e.question ? ` (re: ${JSON.stringify(e.question)})` : "";
+      console.log(`${e.ts} ${e.kind}${e.message_id ? ` to ${e.message_id}` : ""}: ${JSON.stringify(e.text)}${q} [${e.delivered}]`);
+    }
+    break;
+  }
+
+  case "info": {
+    const r = await send({ t: "info" });
+    if (!r) die("grok-bot adapter not running (start it: ford start)", 1);
+    console.log(JSON.stringify(r, null, 2));
+    break;
+  }
+
+  case "reload": {
+    const r = await send({ t: "reload" });
+    if (!r) die("grok-bot adapter not running (start it: ford start)", 1);
+    console.log(JSON.stringify(r, null, 2));
+    break;
+  }
+
+  case "transcribe": {
+    const lang = takeFlag("--lang");
+    if (!argv[0]) die(USAGE);
+    const wavPath = path.resolve(argv[0]);
+    const r = await send({ t: "transcribe", path: wavPath, lang }, { timeout: 90000 });
+    if (r) {
+      if (!r.ok) die(r.error, 1);
+      console.log(`${r.text}\n[${r.engine}${r.model ? ` ${r.model}` : ""}, ${r.ms} ms]`);
+      break;
+    }
+    // Allow offline transcription testing even when the daemon is stopped.
+    const { loadConfig } = await import("../lib/config.mjs");
+    const { transcribe } = await import("../lib/stt.mjs");
+    try {
+      const out = await transcribe(wavPath, loadConfig(paths), { lang, paths });
+      console.log(`${out.text}\n[${out.engine}${out.model ? ` ${out.model}` : ""}, ${out.ms} ms]`);
+    } catch (e) {
+      die(e.message, 1);
+    }
+    break;
+  }
+
+  case "start": {
+    const existing = await send({ t: "info" }, { timeout: 500 });
+    if (existing?.ok) { console.log(`grok-bot adapter already running (pid ${existing.pid})`); break; }
+    ensureHome(paths);
+    const out = fs.openSync(paths.logPath, "a", 0o600);
+    const child = spawn(process.execPath, [ADAPTER_ENTRY], {
+      detached: true,
+      stdio: ["ignore", out, out],
+      env: process.env,
+    });
+    child.unref();
+    fs.closeSync(out);
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const info = await send({ t: "info" }, { timeout: 500 });
+      if (info?.ok) {
+        console.log(`grok-bot adapter started (pid ${info.pid}, webhook: ${info.webhook}, caps: ${info.caps.join(",")})`);
+        process.exit(0);
+      }
+    }
+    die(`adapter failed to start; see ${paths.logPath}`, 1);
+    break;
+  }
+
+  case "stop": {
+    let pid = 0;
+    try { pid = Number(fs.readFileSync(paths.pidPath, "utf8").trim()); } catch {}
+    if (!pid) { console.log("grok-bot adapter not running"); break; }
+    try { process.kill(pid, "SIGTERM"); } catch { console.log("grok-bot adapter not running"); break; }
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      try { process.kill(pid, 0); } catch { console.log("grok-bot adapter stopped"); process.exit(0); }
+    }
+    die(`adapter pid ${pid} did not exit`, 1);
+    break;
+  }
+
+  default:
+    die(USAGE);
+}

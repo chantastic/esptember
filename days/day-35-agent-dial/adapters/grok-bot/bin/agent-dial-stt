@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+// Local speech-to-text command for Day 35's AGENT_DIAL_STT hook.
+//
+// Usage with Agent Dial hub:
+//   export AGENT_DIAL_STT="/path/to/adapters/grok-bot/bin/agent-dial-stt {wav} {lang}"
+//
+// Runs the configured STT engine (default: local whisper.cpp via Homebrew whisper-cli)
+// and writes only the cleaned transcript to stdout.
+import path from "node:path";
+import { resolvePaths, loadConfig } from "../lib/config.mjs";
+import { transcribe } from "../lib/stt.mjs";
+
+const [wavArg, langArg] = process.argv.slice(2);
+if (!wavArg) {
+  console.error("usage: agent-dial-stt <file.wav> [lang]");
+  process.exit(2);
+}
+
+const paths = resolvePaths();
+const cfg = loadConfig(paths);
+try {
+  const result = await transcribe(path.resolve(wavArg), cfg, { lang: langArg, paths });
+  if (result.text) process.stdout.write(result.text + "\n");
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
